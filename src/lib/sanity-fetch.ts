@@ -28,8 +28,9 @@ export async function sanityQuery<T>(
   try {
     const response = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
-      cache: "force-cache",
-      next: { tags },
+      // revalidate:false = cache until revalidateTag(). Not `cache: "force-cache"`:
+      // the Workers runtime rejects that value on the outgoing request.
+      next: { tags, revalidate: false },
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {

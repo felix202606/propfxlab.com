@@ -27,3 +27,8 @@ jobs:
 
       - name: Validate firm JSON against Zod schema
         run: npm run validate:firms
+
+      - name: Bundled data is up to date
+        run: |
+          npm run gen:data
+          git diff --exit-code src/lib/bundled-data.ts

@@ -95,6 +95,13 @@ const nextConfig: NextConfig = {
   },
     async redirects() {
     return [
+      // Apex → www (www is the canonical host everywhere: sitemap, hreflang, JSON-LD).
+      {
+        source: "/:path*",
+        has: [{ type: "host" as const, value: "propfxlab.com" }],
+        destination: "https://www.propfxlab.com/:path*",
+        permanent: true,
+      },
       ...removedFirmCompareRedirects("atlas-funded"),
       // MyFundedFX (→ SeacrestFunded → Seacrest Markets) is closed: no firm
       // profile, but it is listed on /defunct (data/closed_firms.json). Send the

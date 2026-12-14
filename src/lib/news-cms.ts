@@ -1,7 +1,6 @@
 import "server-only";
 
 import { cache } from "react";
-import { getAllNews, getNewsBySlug } from "@/lib/data";
 import { newsFromCms } from "@/lib/sanity-mapping";
 import { sanityQuery } from "@/lib/sanity-fetch";
 import {
@@ -84,15 +83,10 @@ function byNewestFirst(a: { publishedAt: string }, b: { publishedAt: string }): 
   return b.publishedAt.localeCompare(a.publishedAt);
 }
 
-/**
- * CMS first. Articles that only exist in data/news stay listed, so no
- * indexed URL disappears if the dataset is missing something.
- */
+/** News lives in Sanity only (data/news is the archive and is not bundled). */
 export const getPublishedNewsIndex = cache(async (): Promise<NewsIndexEntry[]> => {
-  const local = getAllNews();
   const rows = await sanityQuery<NewsIndexEntry[]>(INDEX_QUERY, {}, [NEWS_LIST_TAG]);
   const bySlug = new Map<string, NewsIndexEntry>();
-  for (const { slug, publishedAt, scrapedAt } of local) bySlug.set(slug, { slug, publishedAt, scrapedAt });
   for (const row of rows ?? []) {
     if (isValidIndexRow(row)) bySlug.set(row.slug, row);
   }
@@ -101,13 +95,11 @@ export const getPublishedNewsIndex = cache(async (): Promise<NewsIndexEntry[]> =
 
 /** Listing fields with English and `locale` copy only. */
 export const getPublishedNews = cache(async (locale: string): Promise<NewsArticle[]> => {
-  const local = getAllNews();
   const listLocale = (newsLocaleKeys as readonly string[]).includes(locale) ? (locale as NewsLocale) : "en";
   const rows = await sanityQuery<ListRow[]>(listQuery(listLocale), {}, [NEWS_LIST_TAG]);
-  if (!rows) return local;
+  if (!rows) return [];
 
   const bySlug = new Map<string, NewsArticle>();
-  for (const article of local) bySlug.set(article.slug, article);
   for (const row of rows) {
     const article = listRowToArticle(row);
     if (article) bySlug.set(article.slug, article);
@@ -124,7 +116,7 @@ export async function resolveNewsArticle(slug: string): Promise<NewsArticle | un
       console.warn("[news] invalid CMS article", slug);
     }
   }
-  return getNewsBySlug(slug);
+  return undefined;
 }
 
 export async function getAdjacentPublished(slug: string): Promise<{

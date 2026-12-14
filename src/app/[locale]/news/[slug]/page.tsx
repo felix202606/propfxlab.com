@@ -9,7 +9,6 @@ import { getTranslations } from "next-intl/server";
 import { getPathname, Link } from "@/i18n/navigation";
 import { NewsShareButtons } from "@/components/NewsShareButtons";
 import { NewsAdjacentArticles } from "@/components/NewsAdjacentArticles";
-import { getNewsSlugs } from "@/lib/data";
 import { getFirmRoster } from "@/lib/firms";
 import { formatNewsPublished, newsArticleAbsoluteUrl } from "@/lib/news-format";
 import { getAdjacentPublished, resolveNewsArticle } from "@/lib/news-cms";
@@ -31,8 +30,7 @@ async function loadNewsArticleOrRedirect(locale: string, slug: string) {
 }
 
 /**
- * Articles in data/news at build time are prerendered; later CMS articles
- * render on first request. No timer: a Sanity publish revalidates the
+ * Articles render on first request and are then cached. No timer: a Sanity publish revalidates the
  * `news:{slug}` tag, so each page is rewritten only when it changes.
  */
 export const dynamic = "force-static";
@@ -40,7 +38,7 @@ export const dynamicParams = true;
 export const revalidate = false;
 
 export function generateStaticParams() {
-  return getNewsSlugs().map((slug) => ({ slug }));
+  return [];
 }
 
 export async function generateMetadata({

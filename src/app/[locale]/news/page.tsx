@@ -12,6 +12,11 @@ import { getPublishedNews } from "@/lib/news-cms";
 import { getNewsLocaleCopy } from "@/lib/schema";
 
 /** Webhook revalidates the `news` tag on publish; this is the fallback if it misses. */
+// Static + cached until a Sanity publish revalidates its tag. Declared explicitly so
+// the Workers runtime caches the HTML (locale comes from root params, which it
+// would otherwise treat as a dynamic API).
+export const dynamic = "force-static";
+
 export const revalidate = 3600;
 
 export async function generateMetadata({
