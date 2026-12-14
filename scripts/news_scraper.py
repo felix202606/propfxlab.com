@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 """
-从公开 RSS 抓取 Prop Firm / 外汇行业新闻，用 Gemini 筛出与 funded trader 相关的条目，
+从公开 RSS 抓取 Prop Firm 行业新闻（只收 prop / funded trader，不收泛外汇行情），用 Gemini 二次确认，
 写成 data/news/<slug>.json。已存在的 sourceUrl 会跳过，不会覆盖。
 
 用法：
@@ -17,7 +17,6 @@ from __future__ import annotations
 """
 
 import argparse
-import base64
 import hashlib
 import json
 import os
@@ -33,13 +32,6 @@ from typing import Any, Literal, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
-
-try:
-    import requests
-    import tweepy
-except ImportError:
-    requests = None  # type: ignore[assignment]
-    tweepy = None  # type: ignore[assignment]
 
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
@@ -94,34 +86,9 @@ INDEXNOW_KEY_LOCATION = f"https://{INDEXNOW_HOST}/{INDEXNOW_KEY}.txt"
 # 与用户约定的推送顺序一致
 INDEXNOW_LOCALES = ("en", "es", "pt", "tw", "cn", "th", "vi")
 
-# 语种国旗 Emoji（用于 Telegram/X 发帖）
-LOCALE_FLAGS = {
-    "en": "🇬🇧",
-    "es": "🇪🇸",
-    "cn": "🇨🇳",
-    "tw": "🇹🇼",
-    "th": "🇹🇭",
-    "vi": "🇻🇳",
-    "pt": "🇵🇹",
-}
-
-# 社媒发布配置：UTC 00/06/12/18 各最多 1 条（对应 NZ 12/18/00/06）
-# GitHub cron 常延迟数小时，所以用「档位」而不是「距上次满 6 小时」。
-SOCIAL_POST_INTERVAL_HOURS = 6
-LAST_POST_TIME_FILE = ROOT / ".last_social_post_time"
-TELEGRAM_QUEUE_FILE = ROOT / "data" / "telegram_queue.json"
-TELEGRAM_STATE_BRANCH = "chore/telegram-state"
-TELEGRAM_QUEUE_REL = "data/telegram_queue.json"
-PROPFXLAB_SITE_URL = "https://www.propfxlab.com"
-_TELEGRAM_QUEUE_SHA: Optional[str] = None
-
 # 用户提供的源里，部分是 RSS 目录页或旧路径；这里用实际可解析的 XML。
 RSS_FEEDS = [
     "https://www.financemagnates.com/forex/feed",
-    "https://www.fxstreet.com/rss",
-    "https://investinglive.com/feed/news/",
-    "https://www.actionforex.com/feed/",
-    "https://www.dailyforex.com/rss/forexnews.xml",
     "https://ftmo.com/en/blog/feed/",
     "https://fundednext.com/blog/feed/",
     "https://joinprop.com/feed/",
@@ -148,17 +115,24 @@ EVENT_KEYWORDS = (
     "funded account",
 )
 
+# 只收 prop firm / funded trader 行业。宏观行情（FOMC、NFP、利率）、
+# 经纪商监管、MT4/MT5 之类的泛外汇词不再命中——新闻太多，也和站点主题无关。
 KEYWORD_HINTS = (
     "prop firm",
     "prop firms",
-    "proprietary trading",
+    "prop trading",
+    "proprietary trading firm",
     "funded trader",
+    "funded traders",
     "funded account",
+    "funded accounts",
     "funded trading",
+    "funding program",
+    "trading challenge",
+    "evaluation account",
     "profit split",
     "payout",
     "challenge fee",
-    "evaluation account",
     "instant funding",
     "ftmo",
     "fundednext",
@@ -168,49 +142,23 @@ KEYWORD_HINTS = (
     "apex trader",
     "lux trading",
     "e8 markets",
+    "the5ers",
+    "alpha capital",
+    "blue guardian",
+    "funding pips",
     "news trading",
-    # 扩展：外汇经纪商和交易平台
-    "forex broker",
-    "fx broker",
-    "metatrader",
-    "mt4",
-    "mt5",
-    "ctrader",
-    "trading platform",
-    "broker regulation",
-    "cysec",
-    "fca",
-    "asic",
-    "nfa",
-    # 扩展：交易工具和策略
-    "trading strategy",
-    "trading indicator",
-    "algorithmic trading",
-    "automated trading",
-    "trading bot",
-    "trading signal",
-    # 扩展：重要市场事件
-    "nfp",
-    "fomc",
-    "ecb rate",
-    "central bank",
-    "interest rate",
-    "volatility",
 )
 
 GEMINI_SYSTEM_INSTRUCTION = """You rewrite one trading/forex industry news item for PropFXLab, a comparison site for funded traders.
 Return JSON only for THIS single RSS item.
 
-KEEP=TRUE if the item is about ANY of these topics:
-- Prop firms / funded traders / payouts / challenge rules / firm launches-shutdowns
-- Forex brokers / trading platforms (MT4/MT5, cTrader, TradingView)
-- Retail FX regulation / broker licensing / industry compliance
-- Trading technology / tools / indicators / strategies
-- Major FX market events / economic data releases that traders care about
-- Broker promotions / trading competitions
-- Industry fraud / scams / warnings (relevant to traders)
+KEEP=TRUE only if the item is about the PROP FIRM industry:
+- Prop firms / funded trader programs: challenge rules, pricing, payouts, profit splits, firm launches, closures, rule changes, promotions, competitions
+- Specific prop firms (FTMO, FundedNext, FundingPips, Topstep, Apex, The5ers, etc.) or their platforms/partners when the story is about funded trading
+- Disputes, scams, fraud or regulatory action that directly involves prop firms or funded-trader programs
 
-KEEP=FALSE only if clearly irrelevant (e.g., general stock market, crypto mining, real estate).
+KEEP=FALSE for everything else, including: general forex/stock/crypto/commodity market commentary or forecasts, central-bank and economic-data news, retail broker news (unless it is about a prop firm program), trading platform or indicator news with no prop angle, generic trading education.
+When in doubt, set keep=false.
 
 If keep=true:
 - Write an original English briefing (do not copy the source verbatim; do not invent facts).
@@ -362,6 +310,9 @@ def looks_relevant(title: str, summary: str) -> bool:
     blob = f"{title}\n{summary}".lower()
     if any(hint in title_l for hint in KEYWORD_HINTS):
         return True
+    # 公司博客里的泛教育文（"…Guide to…"、"How to…"）不是新闻；标题没点名 prop 就不收。
+    if re.search(r"\b(guide|how to|tips|beginner|checklist)\b", title_l):
+        return False
     # 摘要里的弱命中也算（放宽标准）
     if any(hint in blob for hint in KEYWORD_HINTS):
         # 标题像宏观/外汇行情也接受（改为仅排除明显不相关的）
@@ -841,445 +792,6 @@ def notify_indexnow(slug: str) -> None:
         print(f"  IndexNow 推送 {slug} 失败：{error}")
 
 
-def telegram_slot_start(when: datetime) -> datetime:
-    """UTC 上 6 小时一档：00:00 / 06:00 / 12:00 / 18:00。"""
-    utc = when.astimezone(timezone.utc)
-    hour = (utc.hour // SOCIAL_POST_INTERVAL_HOURS) * SOCIAL_POST_INTERVAL_HOURS
-    return utc.replace(hour=hour, minute=0, second=0, microsecond=0)
-
-
-def _github_repo_token() -> Optional[tuple[str, str]]:
-    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
-    token = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
-    if not repo or not token or requests is None:
-        return None
-    return repo, token
-
-
-def _github_headers(token: str) -> dict[str, str]:
-    return {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-
-
-def _ensure_telegram_state_branch(repo: str, token: str) -> None:
-    headers = _github_headers(token)
-    ref_url = f"https://api.github.com/repos/{repo}/git/ref/heads/{TELEGRAM_STATE_BRANCH}"
-    response = requests.get(ref_url, headers=headers, timeout=REQUEST_TIMEOUT_S)
-    if response.status_code == 200:
-        return
-    if response.status_code != 404:
-        print(f"  Warning: 读取 {TELEGRAM_STATE_BRANCH} 失败：HTTP {response.status_code}")
-        return
-    main_ref = requests.get(
-        f"https://api.github.com/repos/{repo}/git/ref/heads/main",
-        headers=headers,
-        timeout=REQUEST_TIMEOUT_S,
-    )
-    if main_ref.status_code != 200:
-        print(f"  Warning: 无法从 main 创建 {TELEGRAM_STATE_BRANCH}：HTTP {main_ref.status_code}")
-        return
-    sha = str(main_ref.json().get("object", {}).get("sha") or "")
-    if not sha:
-        return
-    created = requests.post(
-        f"https://api.github.com/repos/{repo}/git/refs",
-        headers=headers,
-        json={"ref": f"refs/heads/{TELEGRAM_STATE_BRANCH}", "sha": sha},
-        timeout=REQUEST_TIMEOUT_S,
-    )
-    if created.status_code not in {200, 201}:
-        print(f"  Warning: 创建 {TELEGRAM_STATE_BRANCH} 失败：HTTP {created.status_code} {created.text[:200]}")
-        return
-    print(f"  已创建分支 {TELEGRAM_STATE_BRANCH} 用于持久化 Telegram 队列")
-
-
-def pull_telegram_queue_from_github() -> None:
-    """CI 中从不受保护的 state 分支拉取队列，避免等 main 上的队列 PR。"""
-    global _TELEGRAM_QUEUE_SHA
-    auth = _github_repo_token()
-    if not auth:
-        return
-    repo, token = auth
-    try:
-        _ensure_telegram_state_branch(repo, token)
-        response = requests.get(
-            f"https://api.github.com/repos/{repo}/contents/{TELEGRAM_QUEUE_REL}",
-            headers=_github_headers(token),
-            params={"ref": TELEGRAM_STATE_BRANCH},
-            timeout=REQUEST_TIMEOUT_S,
-        )
-        if response.status_code == 404:
-            _TELEGRAM_QUEUE_SHA = None
-            return
-        response.raise_for_status()
-        payload = response.json()
-        _TELEGRAM_QUEUE_SHA = str(payload.get("sha") or "") or None
-        raw = str(payload.get("content") or "").replace("\n", "")
-        if not raw:
-            return
-        TELEGRAM_QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        TELEGRAM_QUEUE_FILE.write_text(base64.b64decode(raw).decode("utf-8"), encoding="utf-8")
-    except Exception as error:
-        print(f"  Warning: 拉取 Telegram 队列失败：{error}")
-
-
-def _merge_telegram_queues(local: dict[str, Any], remote: dict[str, Any]) -> dict[str, Any]:
-    slugs: list[str] = []
-    seen: set[str] = set()
-    for source in (remote, local):
-        raw_slugs = source.get("slugs") if isinstance(source, dict) else None
-        if not isinstance(raw_slugs, list):
-            continue
-        for slug in raw_slugs:
-            cleaned = str(slug).strip()
-            if cleaned and cleaned not in seen:
-                slugs.append(cleaned)
-                seen.add(cleaned)
-    local_ts = parse_queue_timestamp(local.get("lastPostedAt") if isinstance(local, dict) else None)
-    remote_ts = parse_queue_timestamp(remote.get("lastPostedAt") if isinstance(remote, dict) else None)
-    latest = max((stamp for stamp in (local_ts, remote_ts) if stamp is not None), default=None)
-    return {
-        "slugs": slugs,
-        "lastPostedAt": latest.isoformat() if latest else None,
-    }
-
-
-def push_telegram_queue_to_github() -> None:
-    """把队列写到 chore/telegram-state，不走受保护的 main。"""
-    global _TELEGRAM_QUEUE_SHA
-    auth = _github_repo_token()
-    if not auth or not TELEGRAM_QUEUE_FILE.is_file():
-        return
-    repo, token = auth
-    headers = _github_headers(token)
-    try:
-        _ensure_telegram_state_branch(repo, token)
-        body = TELEGRAM_QUEUE_FILE.read_bytes()
-        encoded = base64.b64encode(body).decode("ascii")
-        payload: dict[str, Any] = {
-            "message": "chore(news): update telegram queue",
-            "content": encoded,
-            "branch": TELEGRAM_STATE_BRANCH,
-        }
-        if _TELEGRAM_QUEUE_SHA:
-            payload["sha"] = _TELEGRAM_QUEUE_SHA
-        response = requests.put(
-            f"https://api.github.com/repos/{repo}/contents/{TELEGRAM_QUEUE_REL}",
-            headers=headers,
-            json=payload,
-            timeout=REQUEST_TIMEOUT_S,
-        )
-        if response.status_code == 409:
-            current = requests.get(
-                f"https://api.github.com/repos/{repo}/contents/{TELEGRAM_QUEUE_REL}",
-                headers=headers,
-                params={"ref": TELEGRAM_STATE_BRANCH},
-                timeout=REQUEST_TIMEOUT_S,
-            )
-            current.raise_for_status()
-            remote_payload = current.json()
-            _TELEGRAM_QUEUE_SHA = str(remote_payload.get("sha") or "") or None
-            remote_raw = str(remote_payload.get("content") or "").replace("\n", "")
-            remote_queue = json.loads(base64.b64decode(remote_raw).decode("utf-8")) if remote_raw else {}
-            local_queue = json.loads(body.decode("utf-8"))
-            merged = _merge_telegram_queues(local_queue, remote_queue)
-            TELEGRAM_QUEUE_FILE.write_text(
-                json.dumps(merged, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            payload["content"] = base64.b64encode(TELEGRAM_QUEUE_FILE.read_bytes()).decode("ascii")
-            if _TELEGRAM_QUEUE_SHA:
-                payload["sha"] = _TELEGRAM_QUEUE_SHA
-            response = requests.put(
-                f"https://api.github.com/repos/{repo}/contents/{TELEGRAM_QUEUE_REL}",
-                headers=headers,
-                json=payload,
-                timeout=REQUEST_TIMEOUT_S,
-            )
-        if response.status_code not in {200, 201}:
-            print(f"  Warning: 保存 Telegram 队列失败：HTTP {response.status_code} {response.text[:200]}")
-            return
-        _TELEGRAM_QUEUE_SHA = str(response.json().get("content", {}).get("sha") or "") or _TELEGRAM_QUEUE_SHA
-        print(f"  Telegram 队列已写入 {TELEGRAM_STATE_BRANCH}")
-    except Exception as error:
-        print(f"  Warning: 保存 Telegram 队列失败：{error}")
-
-
-def check_social_post_interval(last_posted_at: Optional[datetime] = None) -> bool:
-    """当前 UTC 6 小时档尚未发过则可以发帖。"""
-    if last_posted_at is None:
-        if LAST_POST_TIME_FILE.is_file():
-            try:
-                last_posted_at = datetime.fromisoformat(
-                    LAST_POST_TIME_FILE.read_text(encoding="utf-8").strip()
-                )
-            except (OSError, ValueError) as error:
-                print(f"  Warning: 读取上次发帖时间失败：{error}")
-                return True
-        else:
-            return True
-
-    if last_posted_at.tzinfo is None:
-        last_posted_at = last_posted_at.replace(tzinfo=timezone.utc)
-
-    last_slot = telegram_slot_start(last_posted_at)
-    now_slot = telegram_slot_start(datetime.now(timezone.utc))
-    if last_slot >= now_slot:
-        print(
-            f"  ⏰ {now_slot.strftime('%Y-%m-%d %H:%M')} UTC 档已发过"
-            f"（上次 {last_posted_at.isoformat()}），跳过"
-        )
-        return False
-    return True
-
-
-def update_last_post_time(when: Optional[datetime] = None) -> None:
-    """更新本地上次发帖时间戳（非 CI 路径）。"""
-    stamp = when or datetime.now(timezone.utc)
-    try:
-        LAST_POST_TIME_FILE.write_text(stamp.isoformat(), encoding="utf-8")
-    except OSError as error:
-        print(f"  Warning: 保存发帖时间戳失败：{error}")
-
-
-def load_telegram_queue() -> dict[str, Any]:
-    """读取持久化 Telegram 队列。"""
-    pull_telegram_queue_from_github()
-    if not TELEGRAM_QUEUE_FILE.is_file():
-        return {"slugs": [], "lastPostedAt": None}
-    try:
-        payload = json.loads(TELEGRAM_QUEUE_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        print(f"  Warning: 读取 Telegram 队列失败：{error}")
-        return {"slugs": [], "lastPostedAt": None}
-    if not isinstance(payload, dict):
-        return {"slugs": [], "lastPostedAt": None}
-    slugs = payload.get("slugs")
-    if not isinstance(slugs, list):
-        slugs = []
-    cleaned = [str(slug).strip() for slug in slugs if str(slug).strip()]
-    return {
-        "slugs": cleaned,
-        "lastPostedAt": payload.get("lastPostedAt"),
-    }
-
-
-def save_telegram_queue(slugs: list[str], last_posted_at: Optional[str]) -> None:
-    """写入持久化 Telegram 队列。"""
-    TELEGRAM_QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "slugs": slugs,
-        "lastPostedAt": last_posted_at,
-    }
-    TELEGRAM_QUEUE_FILE.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    push_telegram_queue_to_github()
-
-
-def parse_queue_timestamp(raw: Any) -> Optional[datetime]:
-    if not raw:
-        return None
-    try:
-        parsed = datetime.fromisoformat(str(raw).strip())
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
-
-
-def post_to_telegram(title: str, summary: str, slug: str, translations: dict[str, LocaleCopy]) -> bool:
-    """发送新闻到 Telegram 频道。成功返回 True。"""
-    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
-    
-    if not bot_token or not chat_id:
-        print("  Warning: 缺少 TELEGRAM_BOT_TOKEN 或 TELEGRAM_CHAT_ID，跳过 Telegram 发帖")
-        return False
-    
-    if requests is None:
-        print("  Warning: 缺少 requests 库，跳过 Telegram 发帖")
-        return False
-    
-    try:
-        # 构建消息：标题 + 精简看点 + 每个国旗对应语言的链接
-        # 使用 HTML 格式隐藏长链接，只显示语言名称
-        locale_links = []
-        for locale in NEWS_LOCALES:
-            flag = LOCALE_FLAGS.get(locale, "")
-            label = LOCALE_LABELS.get(locale, locale.upper())
-            url = f"{PROPFXLAB_SITE_URL}/{locale}/news/{slug}"
-            # HTML 格式：<a href="url">文本</a>
-            locale_links.append(f'{flag} <a href="{url}">{label}</a>')
-        
-        links_text = "\n".join(locale_links)
-        message = f"📰 <b>{title}</b>\n\n{summary}\n\n{links_text}"
-        
-        # 调用 Telegram Bot API
-        api_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-        payload = {
-            "chat_id": chat_id,
-            "text": message,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,  # 禁用预览避免卡顿
-        }
-        
-        response = requests.post(api_url, json=payload, timeout=REQUEST_TIMEOUT_S)
-        response.raise_for_status()
-        
-        print(f"  ✅ Telegram 发帖成功 (@propfxlab)：{slug}")
-        return True
-        
-    except Exception as error:
-        print(f"  Warning: Telegram 发帖失败：{error}")
-        return False
-
-
-def post_telegram_for_slug(slug: str) -> bool:
-    """从 data/news/<slug>.json 读取并发送 Telegram。成功返回 True。"""
-    path = NEWS_DIR / f"{slug}.json"
-    if not path.is_file():
-        print(f"  Warning: 找不到新闻文件，跳过 Telegram：{path.name}")
-        return False
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        print(f"  Warning: 读取 {path.name} 失败：{error}")
-        return False
-    title = str(payload.get("title") or "").strip()
-    summary = str(payload.get("summary") or "").strip()
-    if not title or not summary:
-        print(f"  Warning: {path.name} 缺少 title/summary，跳过 Telegram")
-        return False
-    raw_translations = payload.get("translations") if isinstance(payload, dict) else None
-    translations = normalize_translations(
-        raw_translations if isinstance(raw_translations, dict) else None,
-        fallback_title=title,
-        fallback_summary=summary,
-        fallback_body=str(payload.get("body") or ""),
-    )
-    return post_to_telegram(title, summary, slug, translations)
-
-
-def enqueue_telegram_slugs(slugs: list[str]) -> list[str]:
-    """把 slug 追加进队列（去重，保持顺序），返回当前队列。"""
-    queue = load_telegram_queue()
-    existing = list(queue["slugs"])
-    seen = set(existing)
-    for slug in slugs:
-        cleaned = slug.strip()
-        if cleaned and cleaned not in seen:
-            existing.append(cleaned)
-            seen.add(cleaned)
-    save_telegram_queue(existing, queue.get("lastPostedAt") if isinstance(queue.get("lastPostedAt"), str) else None)
-    print(f"  Telegram 队列现有 {len(existing)} 条待发")
-    return existing
-
-
-def flush_telegram_queue(force: bool = False) -> bool:
-    """
-    从队列发至多 1 条。默认每个 UTC 6 小时档最多 1 条。
-    返回 True 表示队列文件有变更（发帖或清理失效 slug）。
-    """
-    queue = load_telegram_queue()
-    slugs = list(queue["slugs"])
-    last_raw = queue.get("lastPostedAt") if isinstance(queue.get("lastPostedAt"), str) else None
-    last_posted_at = parse_queue_timestamp(last_raw)
-
-    if not slugs:
-        print("  Telegram 队列为空，无需发帖")
-        return False
-
-    if not force and not check_social_post_interval(last_posted_at):
-        return False
-
-    changed = False
-    while slugs:
-        slug = slugs[0]
-        news_path = NEWS_DIR / f"{slug}.json"
-        if not news_path.is_file():
-            print(f"  Warning: 队列中的 {slug} 已不存在，移除")
-            slugs.pop(0)
-            changed = True
-            continue
-
-        ok = post_telegram_for_slug(slug)
-        if not ok:
-            # 保留队首，下次再试；仍写出清理后的队列
-            save_telegram_queue(slugs, last_raw)
-            return changed
-
-        slugs.pop(0)
-        now = datetime.now(timezone.utc)
-        last_raw = now.isoformat()
-        save_telegram_queue(slugs, last_raw)
-        update_last_post_time(now)
-        print(f"  Telegram 队列剩余 {len(slugs)} 条")
-        return True
-
-    if changed:
-        save_telegram_queue(slugs, last_raw)
-    return changed
-
-
-def post_to_x(title: str, summary: str, slug: str, translations: dict[str, LocaleCopy]) -> None:
-    """发送新闻到 X (Twitter)。"""
-    api_key = os.environ.get("X_API_KEY")
-    api_secret = os.environ.get("X_API_SECRET")
-    access_token = os.environ.get("X_ACCESS_TOKEN")
-    access_secret = os.environ.get("X_ACCESS_SECRET")
-    
-    if not all([api_key, api_secret, access_token, access_secret]):
-        print("  Warning: 缺少 X API 凭证，跳过 X 发帖")
-        return
-    
-    if tweepy is None:
-        print("  Warning: 缺少 tweepy 库，跳过 X 发帖")
-        return
-    
-    try:
-        # 使用 tweepy v2 API
-        client = tweepy.Client(
-            consumer_key=api_key,
-            consumer_secret=api_secret,
-            access_token=access_token,
-            access_token_secret=access_secret,
-        )
-        
-        # 构建推文：标题 + 国旗 + 英文链接（Twitter字符限制）
-        # 为了节省字符，只显示国旗，链接到英文版
-        flags = " ".join(LOCALE_FLAGS.get(locale, "") for locale in NEWS_LOCALES)
-        news_url = f"{PROPFXLAB_SITE_URL}/en/news/{slug}"
-        
-        # Twitter 字符限制处理
-        tweet_base = f"📰 {title}\n\n{flags}\n\n🔗 {news_url}"
-        
-        if len(tweet_base) <= 280:
-            tweet_text = tweet_base
-        else:
-            # 如果太长，缩短标题
-            max_title_len = 280 - len(f"\n\n{flags}\n\n🔗 {news_url}") - 5  # 5 = "📰 " + "..."
-            if max_title_len > 20:
-                truncated_title = title[:max_title_len] + "..."
-                tweet_text = f"📰 {truncated_title}\n\n{flags}\n\n🔗 {news_url}"
-            else:
-                # 极端情况：只发链接
-                tweet_text = f"{flags}\n\n🔗 {news_url}"
-        
-        # 发送推文
-        response = client.create_tweet(text=tweet_text)
-        print(f"  ✅ X 发帖成功 (@PropFXLab)")
-        
-    except Exception as error:
-        print(f"  Warning: X 发帖失败：{error}")
-
-
-
 def write_article(item: RssItem, selected: SelectedArticle, allowed_slugs: set[str]) -> tuple[Path, dict[str, LocaleCopy]]:
     NEWS_DIR.mkdir(parents=True, exist_ok=True)
     translations = normalize_translations(
@@ -1448,28 +960,6 @@ def parse_args() -> argparse.Namespace:
         metavar="SLUG",
         help="仅向 IndexNow 推送给定 slug（用于 CI：main 推送后再通知搜索引擎）",
     )
-    parser.add_argument(
-        "--enqueue-telegram",
-        nargs="+",
-        metavar="SLUG",
-        help="把 slug 加入 Telegram 队列（不立刻连发）",
-    )
-    parser.add_argument(
-        "--flush-telegram",
-        action="store_true",
-        help="从队列发至多 1 条（默认每个 UTC 6 小时档最多 1 条）",
-    )
-    parser.add_argument(
-        "--force-flush-telegram",
-        action="store_true",
-        help="忽略发帖间隔，从队列强制发 1 条",
-    )
-    parser.add_argument(
-        "--post-telegram",
-        nargs="+",
-        metavar="SLUG",
-        help="入队后立刻尝试 flush 1 条（不会一次发多条）",
-    )
     return parser.parse_args()
 
 
@@ -1485,19 +975,6 @@ def main() -> None:
         os.environ.pop("SKIP_INDEXNOW", None)
         for slug in args.notify_indexnow:
             notify_indexnow(slug.strip())
-        return
-
-    if args.enqueue_telegram:
-        enqueue_telegram_slugs([slug.strip() for slug in args.enqueue_telegram])
-        return
-
-    if args.flush_telegram or args.force_flush_telegram:
-        flush_telegram_queue(force=bool(args.force_flush_telegram))
-        return
-
-    if args.post_telegram:
-        enqueue_telegram_slugs([slug.strip() for slug in args.post_telegram])
-        flush_telegram_queue(force=False)
         return
 
     if args.backfill_translations:
@@ -1609,21 +1086,6 @@ def main() -> None:
         written += 1
         slug = out_path.stem
         print(f"  写入 {out_path.relative_to(ROOT)}（含 {len(article_translations)} 语种）")
-
-        # CI 里先写盘、后推 main，再发社媒，避免链接 404
-        if os.environ.get("SKIP_SOCIAL", "").strip().lower() in {"1", "true", "yes"}:
-            print("  社媒发帖推迟（SKIP_SOCIAL）")
-        elif check_social_post_interval():
-            if post_to_telegram(
-                title=selected.title,
-                summary=selected.summary,
-                slug=slug,
-                translations=article_translations,
-            ):
-                update_last_post_time()
-            # 本地路径也只发 1 条：写入成功后立刻结束本轮社媒
-            # （其余新闻仍写入 JSON，Telegram 留给队列/下次）
-            # 注意：CI 走 SKIP_SOCIAL + 合并后队列，不走这里。
 
         if index < len(candidates):
             time.sleep(BATCH_PAUSE_S)

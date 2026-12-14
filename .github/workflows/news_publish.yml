@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   publish:
-    name: IndexNow + Telegram queue
+    name: IndexNow
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -41,10 +41,8 @@ jobs:
           SANITY_WRITE_TOKEN: ${{ secrets.SANITY_WRITE_TOKEN }}
         run: python -u scripts/sync_news_to_sanity.py
 
-      - name: IndexNow + enqueue Telegram
+      - name: IndexNow
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_SLUGS: ${{ inputs.slugs }}
         run: |
@@ -73,4 +71,3 @@ jobs:
           fi
 
           python -u scripts/news_scraper.py --notify-indexnow "${slugs[@]}"
-          python -u scripts/news_scraper.py --enqueue-telegram "${slugs[@]}"
