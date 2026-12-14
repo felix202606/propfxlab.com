@@ -49,6 +49,11 @@ function firstPayoutLabel(t: FirmTranslator, facts: FirmSeoFacts): string {
     : t("firstPayoutAfter", { days: facts.firstPayoutDays });
 }
 
+// Static + cached until a Sanity publish revalidates its tag. Declared explicitly so
+// the Workers runtime caches the HTML (locale comes from root params, which it
+// would otherwise treat as a dynamic API).
+export const dynamic = "force-static";
+
 export function generateStaticParams() {
   return getFirmSlugs().map((slug) => ({ slug }));
 }

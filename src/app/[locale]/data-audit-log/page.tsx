@@ -10,6 +10,11 @@ import {
   SITE_URL,
 } from "@/lib/seo";
 
+// Static + cached until a Sanity publish revalidates its tag. Declared explicitly so
+// the Workers runtime caches the HTML (locale comes from root params, which it
+// would otherwise treat as a dynamic API).
+export const dynamic = "force-static";
+
 export async function generateMetadata({
   params,
 }: PageProps<"/[locale]/data-audit-log">): Promise<Metadata> {

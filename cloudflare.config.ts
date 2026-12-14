@@ -13,6 +13,7 @@ export default defineConfig({
     entrypoint: "vinext/server/fetch-handler",
     compatibilityDate: "2026-12-14",
     compatibilityFlags: ["nodejs_compat"],
+    domains: ["www.propfxlab.com", "propfxlab.com"],
     assets: {
       htmlHandling: "none",
       notFoundHandling: "none",
