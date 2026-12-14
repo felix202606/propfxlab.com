@@ -9,29 +9,41 @@
     "lint": "eslint",
     "validate:firms": "tsx scripts/validate-firms.ts",
     "sync:firm-specs": "python3 scripts/sync_firm_specs.py",
-    "update:trustpilot": "tsx scripts/update-trustpilot.ts"
+    "update:trustpilot": "tsx scripts/update-trustpilot.ts",
+    "dev:vinext": "vite dev --port 3001",
+    "build:vinext": "node scripts/gen-data-bundle.mjs && vite build",
+    "start:vinext": "vite preview",
+    "deploy:vinext": "vinext-cloudflare deploy",
+    "gen:data": "node scripts/gen-data-bundle.mjs"
   },
   "dependencies": {
-    "@next/third-parties": "^16.3.5",
     "@sanity/webhook": "4.0.4",
-    "@vercel/analytics": "^2.0.1",
+    "@vinext/cloudflare": "^1.5.1",
     "next": "16.3.3",
     "next-intl": "^4.14.2",
-    "react": "19.2.8",
-    "react-dom": "19.2.8",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-server-dom-webpack": "^19.3.1",
     "resend": "^6.26.0",
     "server-only": "0.0.1",
+    "vinext": "^1.4.8",
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.3",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-rsc": "^0.5.41",
+    "cf": "^1.1.0",
     "eslint": "^9",
     "eslint-config-next": "16.3.3",
     "tailwindcss": "^4",
     "tsx": "^4.23.12",
-    "typescript": "^5"
-  }
+    "typescript": "^5",
+    "vite": "^8.3.0"
+  },
+  "type": "module"
 }

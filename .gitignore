@@ -47,3 +47,7 @@ next-env.d.ts
 # scrape caches (PropFirmMatch / PropFirmMap working files)
 /data/_propfirmmatch_*.json
 /data/_propfirmmap_*.json
+/dist/
+.vinext/
+.cloudflare/
+.dev.vars*
